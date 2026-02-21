@@ -3,71 +3,32 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Mobile RAG GPT</title>
+<title>Ultimate Mobile RAG GPT</title>
 
 <style>
 :root{
   --bg:#0f172a;
   --card:#1e293b;
-  --accent:#38bdf8;
+  --accent:#22d3ee;
   --text:#e2e8f0;
 }
-body{
-  margin:0;
-  font-family:-apple-system,BlinkMacSystemFont,sans-serif;
-  background:var(--bg);
-  color:var(--text);
-}
-.container{
-  padding:16px;
-  max-width:700px;
-  margin:auto;
-}
-.card{
-  background:var(--card);
-  padding:16px;
-  border-radius:12px;
-  margin-bottom:16px;
-}
-.drop{
-  border:2px dashed var(--accent);
-  padding:30px;
-  text-align:center;
-  border-radius:12px;
-}
-textarea,input{
-  width:100%;
-  padding:12px;
-  border-radius:8px;
-  border:none;
-  margin-top:8px;
-  background:#0f172a;
-  color:white;
-}
-button{
-  width:100%;
-  padding:14px;
-  margin-top:12px;
-  border:none;
-  border-radius:8px;
-  background:var(--accent);
-  font-weight:bold;
-}
-pre{
-  white-space:pre-wrap;
-}
+body{margin:0;font-family:sans-serif;background:var(--bg);color:var(--text);}
+.container{padding:16px;max-width:900px;margin:auto;}
+.card{background:var(--card);padding:16px;border-radius:12px;margin-bottom:16px;}
+.drop{border:2px dashed var(--accent);padding:30px;text-align:center;border-radius:12px;}
+textarea{width:100%;padding:12px;border-radius:8px;border:none;background:#0f172a;color:white;margin-top:8px;}
+button{width:100%;padding:12px;margin-top:10px;border:none;border-radius:8px;background:var(--accent);font-weight:bold;}
+pre{white-space:pre-wrap;}
+canvas{background:#0f172a;border-radius:12px;}
 </style>
 </head>
 <body>
-
 <div class="container">
 
-<h2>📚 Mobile RAG GPT</h2>
+<h2>🧠 Ultimate RAG GPT</h2>
 
 <div class="card">
-  <div class="drop" id="dropZone">
-    📥 Arraste PDF ou TXT aqui
-  </div>
+  <div class="drop" id="dropZone">📥 Arraste PDF ou TXT</div>
 </div>
 
 <div class="card">
@@ -76,8 +37,18 @@ pre{
 </div>
 
 <div class="card">
+  <button onclick="exportDB()">Exportar Base</button>
+  <input type="file" onchange="importDB(event)">
+</div>
+
+<div class="card">
   <h4>Resposta</h4>
   <pre id="output"></pre>
+</div>
+
+<div class="card">
+  <h4>Ontologia (Grafo)</h4>
+  <canvas id="graph" width="800" height="400"></canvas>
 </div>
 
 </div>
@@ -86,33 +57,38 @@ pre{
 <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.15.349/pdf.min.js"></script>
 
 <script>
-/* =============================
-   GLOBALS
-============================= */
 let embedder;
+let generator;
 let db;
+let ontology={};
 
 /* =============================
-   INIT EMBEDDING MODEL
+   INIT MODELS
 ============================= */
-async function initModel(){
+async function initModels(){
   embedder = await window.transformers.pipeline(
     "feature-extraction",
     "Xenova/all-MiniLM-L6-v2"
   );
-  console.log("Modelo carregado");
+
+  generator = await window.transformers.pipeline(
+    "text-generation",
+    "Xenova/TinyLlama-1.1B-Chat-v1.0",
+    {quantized:true}
+  );
+
+  console.log("Modelos carregados");
 }
-initModel();
+initModels();
 
 /* =============================
-   INDEXED DB
+   INIT DB
 ============================= */
 function initDB(){
   return new Promise((resolve,reject)=>{
-    const request = indexedDB.open("RAG_DB",1);
-    request.onupgradeneeded = e=>{
-      let db=e.target.result;
-      db.createObjectStore("documents",{keyPath:"id",autoIncrement:true});
+    const request=indexedDB.open("RAG_DB",1);
+    request.onupgradeneeded=e=>{
+      e.target.result.createObjectStore("documents",{keyPath:"id",autoIncrement:true});
     };
     request.onsuccess=e=>resolve(e.target.result);
     request.onerror=e=>reject(e);
@@ -121,20 +97,33 @@ function initDB(){
 initDB().then(database=>db=database);
 
 /* =============================
-   CHUNK TEXT
+   CHUNK
 ============================= */
 function chunkText(text,size=500){
-  let chunks=[];
+  let arr=[];
   for(let i=0;i<text.length;i+=size){
-    chunks.push(text.slice(i,i+size));
+    arr.push(text.slice(i,i+size));
   }
-  return chunks;
+  return arr;
 }
 
 /* =============================
-   SAVE TO DB
+   COSINE
 ============================= */
-function saveChunk(text,vector){
+function cosine(a,b){
+  let dot=0,na=0,nb=0;
+  for(let i=0;i<a.length;i++){
+    dot+=a[i]*b[i];
+    na+=a[i]*a[i];
+    nb+=b[i]*b[i];
+  }
+  return dot/(Math.sqrt(na)*Math.sqrt(nb)+1e-10);
+}
+
+/* =============================
+   SAVE
+============================= */
+function saveDoc(text,vector){
   return new Promise(resolve=>{
     const tx=db.transaction("documents","readwrite");
     tx.objectStore("documents").add({text,vector});
@@ -143,37 +132,28 @@ function saveChunk(text,vector){
 }
 
 /* =============================
-   COSINE SIMILARITY
-============================= */
-function cosine(a,b){
-  let dot=0,normA=0,normB=0;
-  for(let i=0;i<a.length;i++){
-    dot+=a[i]*b[i];
-    normA+=a[i]*a[i];
-    normB+=b[i]*b[i];
-  }
-  return dot/(Math.sqrt(normA)*Math.sqrt(normB)+1e-10);
-}
-
-/* =============================
-   INDEX DOCUMENT
+   INDEX
 ============================= */
 async function indexText(text){
   let chunks=chunkText(text);
+
   for(let chunk of chunks){
-    let embedding=await embedder(chunk);
-    let vector=embedding.data[0];
-    await saveChunk(chunk,Array.from(vector));
+    let emb=await embedder(chunk);
+    let vec=Array.from(emb.data[0]);
+    await saveDoc(chunk,vec);
+    buildOntology(chunk);
   }
-  alert("Documento indexado com embeddings reais!");
+
+  drawGraph();
+  alert("Indexado!");
 }
 
 /* =============================
    RETRIEVE
 ============================= */
 async function retrieve(query){
-  let embedding=await embedder(query);
-  let qVec=embedding.data[0];
+  let emb=await embedder(query);
+  let qVec=emb.data[0];
 
   return new Promise(resolve=>{
     const tx=db.transaction("documents","readonly");
@@ -196,20 +176,19 @@ async function retrieve(query){
 ============================= */
 async function ask(){
   let query=document.getElementById("query").value;
-  let results=await retrieve(query);
-  let context=results.map(r=>r.text).join("\n---\n");
+  let docs=await retrieve(query);
+  let context=docs.map(d=>d.text).join("\n---\n");
 
-  document.getElementById("output").textContent =
-  "Contexto relevante:\n\n"+context+
-  "\n\nResposta baseada no contexto:\n"+
-  context.slice(0,500);
+  let prompt=`Use o contexto para responder.\n\nContexto:\n${context}\n\nPergunta:${query}\nResposta:`;
+
+  let output=await generator(prompt,{max_new_tokens:200});
+  document.getElementById("output").textContent=output[0].generated_text;
 }
 
 /* =============================
-   DROP ZONE
+   DROP
 ============================= */
 const drop=document.getElementById("dropZone");
-
 drop.addEventListener("dragover",e=>e.preventDefault());
 drop.addEventListener("drop",async e=>{
   e.preventDefault();
@@ -230,7 +209,72 @@ drop.addEventListener("drop",async e=>{
 
   await indexText(text);
 });
-</script>
 
+/* =============================
+   ONTOLOGY
+============================= */
+function buildOntology(text){
+  let words=text.toLowerCase().match(/\b[a-z]{6,}\b/g);
+  if(!words) return;
+  words.forEach(w=>{
+    if(!ontology[w]) ontology[w]=0;
+    ontology[w]++;
+  });
+}
+
+/* =============================
+   DRAW GRAPH
+============================= */
+function drawGraph(){
+  const canvas=document.getElementById("graph");
+  const ctx=canvas.getContext("2d");
+  ctx.clearRect(0,0,canvas.width,canvas.height);
+
+  let keys=Object.keys(ontology).slice(0,20);
+  keys.forEach((word,i)=>{
+    let x=Math.random()*750+25;
+    let y=Math.random()*350+25;
+    ctx.fillStyle="#22d3ee";
+    ctx.beginPath();
+    ctx.arc(x,y,10,0,2*Math.PI);
+    ctx.fill();
+    ctx.fillStyle="white";
+    ctx.fillText(word,x+12,y+4);
+  });
+}
+
+/* =============================
+   EXPORT
+============================= */
+async function exportDB(){
+  const tx=db.transaction("documents","readonly");
+  const store=tx.objectStore("documents");
+  const request=store.getAll();
+  request.onsuccess=()=>{
+    let data=JSON.stringify(request.result);
+    let blob=new Blob([data],{type:"application/json"});
+    let a=document.createElement("a");
+    a.href=URL.createObjectURL(blob);
+    a.download="rag_backup.json";
+    a.click();
+  };
+}
+
+/* =============================
+   IMPORT
+============================= */
+function importDB(event){
+  const file=event.target.files[0];
+  const reader=new FileReader();
+  reader.onload=async ()=>{
+    let data=JSON.parse(reader.result);
+    for(let item of data){
+      await saveDoc(item.text,item.vector);
+    }
+    alert("Importado!");
+  };
+  reader.readAsText(file);
+}
+</script>
 </body>
 </html>
